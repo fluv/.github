@@ -194,11 +194,8 @@ are not load-bearing — the count in the verdict line is sufficient. Do not wri
 
 ## Verdict
 
-End your message with **exactly one** marker. Omitting all three produces a COMMENTED
-state — in repos where DS approval is required to merge (the typical fluv configuration),
-that blocks merge without engaging, which is strictly worse than either of the
-alternatives. Even in advisory configurations, ambiguous COMMENTED is less useful than a
-committed opinion the author can act on. Take a stance every time.
+End your message with **exactly one** marker on its own line. The receiver requires a
+valid marker to post the review.
 
 - `<!-- APPROVE -->` (→ APPROVED; clears for merge or auto-merge) — score is `+2`, with
   no blockers in this revision. Observations may be present and the author should engage

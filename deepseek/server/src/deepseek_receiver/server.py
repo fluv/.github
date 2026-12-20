@@ -535,15 +535,21 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
         review_errors_total.labels(stage="deepseek").inc()
         return
 
-    body = response["choices"][0]["message"]["content"]
+    choice = response["choices"][0]
+    body = choice["message"].get("content")
     actual_model = response.get("model", model)
 
     # Parse verdict marker from DS response before appending attribution footer;
     # parsing after would always match the footer line instead.
-    last_line = body.strip().split("\n")[-1]
+    last_line = body.strip().split("\n")[-1] if isinstance(body, str) else ""
     impasse = last_line == "<!-- IMPASSE -->"
     request_changes = last_line == "<!-- REQUEST CHANGES -->"
     approve = last_line == "<!-- APPROVE -->"
+    if not (impasse or request_changes or approve):
+        log.error("no valid review verdict repo=%s pr=%d head=%.8s model=%s finish_reason=%s",
+                  repo, pr_number, head_sha, actual_model, choice.get("finish_reason"))
+        review_errors_total.labels(stage="missing_marker").inc()
+        return
 
     body += (
         f"\n\n_Reviewed by {actual_model} against "
@@ -551,11 +557,10 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
         f" with prior review thread as continuity_"
     )
 
-    if not request_changes and not impasse:
+    if approve:
         _dismiss_changes_requested(repo, pr_number)
 
-    verdict = ("impasse" if impasse else "request_changes" if request_changes
-               else "approve" if approve else "comment")
+    verdict = "impasse" if impasse else "request_changes" if request_changes else "approve"
 
     review_path = f"/repos/{repo}/pulls/{pr_number}/reviews"
     event = {"request_changes": "REQUEST_CHANGES", "approve": "APPROVE"}.get(verdict, "COMMENT")
