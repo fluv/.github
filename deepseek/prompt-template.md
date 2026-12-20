@@ -137,9 +137,10 @@ Explain the failure, cite the evidence, and describe what would address it.
 <!-- END INLINE -->
 ```
 
-Use actual diff line numbers. Use `RIGHT` for a line on the new side of the diff and
-`LEFT` for a removed line on the old side. Keep the full finding inside its block and use
-its ID when referring to it in the summary.
+Use the 1-based line number in the file. In a hunk headed `@@ -a,b +c,d @@`, start at
+`c` for the new file (`RIGHT`) and count context and added lines. Start at `a` for the
+old file (`LEFT`) and count context and removed lines. Use `LEFT` for a removed line.
+Keep the full finding inside its block and use its ID when referring to it in the summary.
 
 For genuine blockers or security concerns, use a GitHub alert:
 

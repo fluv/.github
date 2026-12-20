@@ -393,7 +393,9 @@ def _call_deepseek(prompt: str, model: str) -> dict:
 
 
 _INLINE_FINDING = re.compile(
-    r"^<!-- INLINE ([^\n]*) -->\n(.*?)\n<!-- END INLINE -->$", re.MULTILINE | re.DOTALL,
+    r"^[ \t]*<!--[ \t]+INLINE[ \t]+([^\r\n]*?)[ \t]*-->[ \t]*\r?\n"
+    r"(.*?)\r?\n[ \t]*<!--[ \t]+END INLINE[ \t]*-->[ \t]*\r?$",
+    re.MULTILINE | re.DOTALL,
 )
 
 
@@ -411,7 +413,10 @@ def _inline_findings(body: str) -> tuple[str, str, list[dict]]:
         path, line, side = anchor.get("path"), anchor.get("line"), anchor.get("side")
         if not finding or not isinstance(path, str) or not path.strip():
             return finding
-        if type(line) is not int or line < 1 or side not in ("LEFT", "RIGHT"):
+        if not isinstance(side, str) or type(line) is not int or line < 1:
+            return finding
+        side = side.strip().upper()
+        if side not in ("LEFT", "RIGHT"):
             return finding
         comments.append({"path": path, "line": line, "side": side, "body": finding})
         return ""
@@ -535,17 +540,19 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
     event = {"request_changes": "REQUEST_CHANGES", "approve": "APPROVE"}.get(verdict, "COMMENT")
     review_body, fallback_body, comments = _inline_findings(body)
     review = {"commit_id": head_sha, "body": review_body, "event": event}
+    inline_count = 0
     try:
         if impasse:
             _apply_label(repo, pr_number, cfg.get("label_deadlock", ""))
         if comments:
             try:
                 _gh(review_path, method="POST", body={**review, "comments": comments})
+                inline_count = len(comments)
             except urllib.error.HTTPError as e:
                 if e.code != 422:
                     raise
-                log.warning("inline review rejected repo=%s pr=%d head=%.8s; posting findings in review body",
-                            repo, pr_number, head_sha)
+                log.warning("GitHub rejected %d inline findings repo=%s pr=%d head=%.8s; using review body",
+                            len(comments), repo, pr_number, head_sha)
                 _gh(review_path, method="POST", body={**review, "body": fallback_body})
         else:
             _gh(review_path, method="POST", body=review)
@@ -557,8 +564,8 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
     elapsed = time.monotonic() - start
     webhook_to_comment_seconds.observe(elapsed)
     reviews_posted_total.labels(verdict=verdict).inc()
-    log.info("review posted pr=%d verdict=%s model=%s elapsed=%.1fs",
-             pr_number, verdict, actual_model, elapsed)
+    log.info("review posted pr=%d verdict=%s model=%s inline=%d elapsed=%.1fs",
+             pr_number, verdict, actual_model, inline_count, elapsed)
 
 # --- HTTP handlers ---
 
