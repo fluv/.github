@@ -16,6 +16,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 import urllib.request
 import urllib.error
@@ -175,14 +176,14 @@ def _build_request(path: str, method: str = "GET",
     return req
 
 
-def _gh(path: str, method: str = "GET", body=None, max_retries: int = 3):
+def _gh_response(path: str, method: str = "GET", body=None):
     data = json.dumps(body).encode() if body else None
-    retries = max_retries if method == "GET" else 1
+    retries = 3 if method == "GET" else 1
     for attempt in range(retries):
         req = _build_request(path, method=method, body=data)
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.load(resp)
+                return json.load(resp), resp.headers.get("Link", "")
         except urllib.error.HTTPError as e:
             if e.code < 500 or attempt == retries - 1:
                 raise
@@ -193,6 +194,11 @@ def _gh(path: str, method: str = "GET", body=None, max_retries: int = 3):
                 raise
             log.warning("_gh network error path=%s attempt=%d: %s — retrying", path, attempt + 1, e)
             time.sleep(2 ** attempt)
+
+def _gh(path: str, method: str = "GET", body=None):
+    result, _ = _gh_response(path, method, body)
+    return result
+
 
 def _next_link(link_header: str) -> str | None:
     for part in link_header.split(","):
@@ -206,11 +212,9 @@ def _gh_paginated(path: str) -> list:
     url = f"{_GH_API}{path}{sep}per_page=100"
     results = []
     while url:
-        req = _build_request(url.removeprefix(_GH_API))
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            page = json.load(resp)
-            results.extend(page)
-            url = _next_link(resp.headers.get("Link") or "")
+        page, link = _gh_response(url.removeprefix(_GH_API))
+        results.extend(page)
+        url = _next_link(link)
     return results
 
 # --- Prompt template cache ---
@@ -298,13 +302,41 @@ def _get_repo_snapshot(repo: str, head_sha: str, exclude_prefixes: set,
     return "".join(chunks)
 
 def _get_prior_thread(repo: str, pr_number: int) -> str:
-    comments = _gh_paginated(f"/repos/{repo}/issues/{pr_number}/comments")
-    if not comments:
-        return "_(empty — this is the first review round.)_"
-    return "\n".join(
-        f"### {c['user']['login']} — {c['created_at']}\n\n{c['body']}\n"
-        for c in comments
-    )
+    repo_path = f"/repos/{repo}"
+    pull_path = f"{repo_path}/pulls/{pr_number}"
+    entries = []
+
+    def add_entry(kind, item, timestamp, **metadata):
+        entries.append({
+            "kind": kind,
+            "id": item["id"],
+            "author": (item.get("user") or {}).get("login"),
+            "timestamp": timestamp,
+            **metadata,
+            "body": item.get("body"),
+        })
+
+    for review in _gh_paginated(f"{pull_path}/reviews"):
+        submitted_at = review.get("submitted_at")
+        if not submitted_at or review["state"] == "PENDING":
+            continue
+        add_entry("review", review, submitted_at, state=review["state"], commit=review["commit_id"])
+
+    for comment in _gh_paginated(f"{pull_path}/comments"):
+        add_entry(
+            "inline_comment", comment, comment["created_at"],
+            review_id=comment["pull_request_review_id"],
+            in_reply_to_id=comment.get("in_reply_to_id"),
+            path=comment["path"],
+            line=comment.get("line"),
+            original_line=comment.get("original_line"),
+        )
+
+    for comment in _gh_paginated(f"{repo_path}/issues/{pr_number}/comments"):
+        add_entry("conversation_comment", comment, comment["created_at"])
+
+    entries.sort(key=lambda entry: entry["timestamp"])
+    return json.dumps({"reviewer_login": BOT_LOGIN, "entries": entries}, ensure_ascii=False)
 
 def _get_pr_labels(repo: str, pr_number: int) -> str:
     pr = _gh(f"/repos/{repo}/pulls/{pr_number}")
@@ -396,8 +428,10 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
         repo_context = ""
     try:
         prior_thread = _get_prior_thread(repo, pr_number)
-    except Exception:
-        prior_thread = "_(unavailable)_"
+    except Exception as e:
+        log.error("review history fetch failed repo=%s pr=%d: %s", repo, pr_number, e)
+        review_errors_total.labels(stage="history").inc()
+        return
     try:
         labels = _get_pr_labels(repo, pr_number)
     except Exception:
@@ -422,13 +456,15 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
         review_errors_total.labels(stage="template").inc()
         return
 
-    prompt = (template
-              .replace("{{REPO_CONTEXT}}", repo_context)
-              .replace("{{TRIGGER}}", trigger)
-              .replace("{{PR_LABELS}}", labels)
-              .replace("{{PRIOR_REVIEW_THREAD}}", prior_thread)
-              .replace("{{REPO_CONTENTS}}", repo_contents)
-              .replace("{{PATCH}}", patch))
+    values = {
+        "REPO_CONTEXT": repo_context,
+        "TRIGGER": trigger,
+        "PR_LABELS": labels,
+        "PRIOR_REVIEW_THREAD": prior_thread,
+        "REPO_CONTENTS": repo_contents,
+        "PATCH": patch,
+    }
+    prompt = re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values.get(match[1], match[0]), template)
 
     log.info("calling deepseek model=%s prompt_len=%d pr=%d", model, len(prompt), pr_number)
     try:
