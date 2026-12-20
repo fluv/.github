@@ -175,14 +175,14 @@ def _build_request(path: str, method: str = "GET",
     return req
 
 
-def _gh(path: str, method: str = "GET", body=None, max_retries: int = 3):
+def _gh_response(path: str, method: str = "GET", body=None):
     data = json.dumps(body).encode() if body else None
-    retries = max_retries if method == "GET" else 1
+    retries = 3 if method == "GET" else 1
     for attempt in range(retries):
         req = _build_request(path, method=method, body=data)
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.load(resp)
+                return json.load(resp), resp.headers.get("Link", "")
         except urllib.error.HTTPError as e:
             if e.code < 500 or attempt == retries - 1:
                 raise
@@ -193,6 +193,11 @@ def _gh(path: str, method: str = "GET", body=None, max_retries: int = 3):
                 raise
             log.warning("_gh network error path=%s attempt=%d: %s — retrying", path, attempt + 1, e)
             time.sleep(2 ** attempt)
+
+def _gh(path: str, method: str = "GET", body=None):
+    result, _ = _gh_response(path, method, body)
+    return result
+
 
 def _next_link(link_header: str) -> str | None:
     for part in link_header.split(","):
@@ -206,11 +211,9 @@ def _gh_paginated(path: str) -> list:
     url = f"{_GH_API}{path}{sep}per_page=100"
     results = []
     while url:
-        req = _build_request(url.removeprefix(_GH_API))
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            page = json.load(resp)
-            results.extend(page)
-            url = _next_link(resp.headers.get("Link") or "")
+        page, link = _gh_response(url.removeprefix(_GH_API))
+        results.extend(page)
+        url = _next_link(link)
     return results
 
 # --- Prompt template cache ---
@@ -421,7 +424,7 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
     try:
         prior_thread = _get_prior_thread(repo, pr_number)
     except Exception as e:
-        log.warning("review history fetch failed repo=%s pr=%d: %s", repo, pr_number, e)
+        log.error("review history fetch failed repo=%s pr=%d: %s", repo, pr_number, e)
         review_errors_total.labels(stage="history").inc()
         return
     try:
