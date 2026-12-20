@@ -391,6 +391,61 @@ def _call_deepseek(prompt: str, model: str) -> dict:
     with urllib.request.urlopen(req, timeout=120) as resp:
         return json.load(resp)
 
+
+INLINE_FINDING_INSTRUCTIONS = """## Inline findings
+
+Use the review format below. Give each new actionable finding with a precise location in
+the supplied diff its own inline block outside `<details>` and before the final verdict
+marker. Keep unanchored findings in `<details>`. When rechecking an existing inline finding,
+refer to its original ID without opening a duplicate thread.
+
+```markdown
+<!-- INLINE {"path":"path/from/repository/root.py","line":42,"side":"RIGHT"} -->
+**D1a — Short finding title**
+
+Explain the failure, cite the evidence, and describe what would address it.
+<!-- END INLINE -->
+```
+
+Use the 1-based line number in the file. In a hunk headed `@@ -a,b +c,d @@`, start at
+`c` for the new file (`RIGHT`) and count context and added lines. Start at `a` for the
+old file (`LEFT`) and count context and removed lines. Use `LEFT` for a removed line.
+Keep the full finding inside its block and use its ID when referring to it in the summary.
+"""
+
+_INLINE_FINDING = re.compile(
+    r"^[ \t]*<!--[ \t]+INLINE[ \t]+([^\r\n]*?)[ \t]*-->[ \t]*\r?\n"
+    r"(.*?)\r?\n[ \t]*<!--[ \t]+END INLINE[ \t]*-->[ \t]*\r?$",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def _inline_findings(body: str) -> tuple[str, str, list[dict]]:
+    comments = []
+
+    def move_finding(match):
+        finding = match[2].strip()
+        try:
+            anchor = json.loads(match[1])
+        except ValueError:
+            return finding
+        if not isinstance(anchor, dict):
+            return finding
+        path, line, side = anchor.get("path"), anchor.get("line"), anchor.get("side")
+        if not finding or not isinstance(path, str) or not path.strip():
+            return finding
+        if not isinstance(side, str) or type(line) is not int or line < 1:
+            return finding
+        side = side.strip().upper()
+        if side not in ("LEFT", "RIGHT"):
+            return finding
+        comments.append({"path": path, "line": line, "side": side, "body": finding})
+        return ""
+
+    review_body = _INLINE_FINDING.sub(move_finding, body)
+    fallback_body = _INLINE_FINDING.sub(lambda match: match[2].strip(), body)
+    return review_body, fallback_body, comments
+
 # --- Review pipeline ---
 
 def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
@@ -465,6 +520,7 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
         "PATCH": patch,
     }
     prompt = re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values.get(match[1], match[0]), template)
+    prompt = f"{INLINE_FINDING_INSTRUCTIONS}\n{prompt}"
 
     log.info("calling deepseek model=%s prompt_len=%d pr=%d", model, len(prompt), pr_number)
     try:
@@ -501,24 +557,26 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
     verdict = ("impasse" if impasse else "request_changes" if request_changes
                else "approve" if approve else "comment")
 
+    review_path = f"/repos/{repo}/pulls/{pr_number}/reviews"
+    event = {"request_changes": "REQUEST_CHANGES", "approve": "APPROVE"}.get(verdict, "COMMENT")
+    review_body, fallback_body, comments = _inline_findings(body)
+    review = {"commit_id": head_sha, "body": review_body, "event": event}
+    inline_count = 0
     try:
         if impasse:
             _apply_label(repo, pr_number, cfg.get("label_deadlock", ""))
-            _gh(f"/repos/{repo}/pulls/{pr_number}/reviews",
-                method="POST",
-                body={"commit_id": head_sha, "body": body, "event": "COMMENT"})
-        elif request_changes:
-            _gh(f"/repos/{repo}/pulls/{pr_number}/reviews",
-                method="POST",
-                body={"commit_id": head_sha, "body": body, "event": "REQUEST_CHANGES"})
-        elif approve:
-            _gh(f"/repos/{repo}/pulls/{pr_number}/reviews",
-                method="POST",
-                body={"commit_id": head_sha, "body": body, "event": "APPROVE"})
+        if comments:
+            try:
+                _gh(review_path, method="POST", body={**review, "comments": comments})
+                inline_count = len(comments)
+            except urllib.error.HTTPError as e:
+                if e.code != 422:
+                    raise
+                log.warning("GitHub rejected %d inline findings repo=%s pr=%d head=%.8s; using review body",
+                            len(comments), repo, pr_number, head_sha)
+                _gh(review_path, method="POST", body={**review, "body": fallback_body})
         else:
-            _gh(f"/repos/{repo}/pulls/{pr_number}/reviews",
-                method="POST",
-                body={"commit_id": head_sha, "body": body, "event": "COMMENT"})
+            _gh(review_path, method="POST", body=review)
     except Exception as e:
         log.error("post review failed pr=%d verdict=%s: %s", pr_number, verdict, e)
         review_errors_total.labels(stage="post").inc()
@@ -527,8 +585,8 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
     elapsed = time.monotonic() - start
     webhook_to_comment_seconds.observe(elapsed)
     reviews_posted_total.labels(verdict=verdict).inc()
-    log.info("review posted pr=%d verdict=%s model=%s elapsed=%.1fs",
-             pr_number, verdict, actual_model, elapsed)
+    log.info("review posted pr=%d verdict=%s model=%s inline=%d elapsed=%.1fs",
+             pr_number, verdict, actual_model, inline_count, elapsed)
 
 # --- HTTP handlers ---
 

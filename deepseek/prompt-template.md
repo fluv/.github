@@ -1,4 +1,4 @@
-Review the included patch and write a message suitable for posting as a GitHub PR comment. A GitHub Action will file the comment; the author will then act on your findings.
+Review the included patch and write a message suitable for posting as a GitHub pull request review. The review will be posted to GitHub for the author to act on.
 
 The "Prior review thread" section contains published review bodies and verdicts, inline review
 comments and replies, and main PR conversation comments in chronological order. Use the review
