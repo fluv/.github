@@ -391,6 +391,35 @@ def _call_deepseek(prompt: str, model: str) -> dict:
     with urllib.request.urlopen(req, timeout=120) as resp:
         return json.load(resp)
 
+
+_INLINE_FINDING = re.compile(
+    r"^<!-- INLINE ([^\n]*) -->\n(.*?)\n<!-- END INLINE -->$", re.MULTILINE | re.DOTALL,
+)
+
+
+def _inline_findings(body: str) -> tuple[str, str, list[dict]]:
+    comments = []
+
+    def move_finding(match):
+        finding = match[2].strip()
+        try:
+            anchor = json.loads(match[1])
+        except ValueError:
+            return finding
+        if not isinstance(anchor, dict):
+            return finding
+        path, line, side = anchor.get("path"), anchor.get("line"), anchor.get("side")
+        if not finding or not isinstance(path, str) or not path.strip():
+            return finding
+        if type(line) is not int or line < 1 or side not in ("LEFT", "RIGHT"):
+            return finding
+        comments.append({"path": path, "line": line, "side": side, "body": finding})
+        return ""
+
+    review_body = _INLINE_FINDING.sub(move_finding, body)
+    fallback_body = _INLINE_FINDING.sub(lambda match: match[2].strip(), body)
+    return review_body, fallback_body, comments
+
 # --- Review pipeline ---
 
 def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
@@ -463,6 +492,7 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
         "PRIOR_REVIEW_THREAD": prior_thread,
         "REPO_CONTENTS": repo_contents,
         "PATCH": patch,
+        "INLINE_FINDINGS": "enabled",
     }
     prompt = re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values.get(match[1], match[0]), template)
 
@@ -501,24 +531,24 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
     verdict = ("impasse" if impasse else "request_changes" if request_changes
                else "approve" if approve else "comment")
 
+    review_path = f"/repos/{repo}/pulls/{pr_number}/reviews"
+    event = {"request_changes": "REQUEST_CHANGES", "approve": "APPROVE"}.get(verdict, "COMMENT")
+    review_body, fallback_body, comments = _inline_findings(body)
+    review = {"commit_id": head_sha, "body": review_body, "event": event}
     try:
         if impasse:
             _apply_label(repo, pr_number, cfg.get("label_deadlock", ""))
-            _gh(f"/repos/{repo}/pulls/{pr_number}/reviews",
-                method="POST",
-                body={"commit_id": head_sha, "body": body, "event": "COMMENT"})
-        elif request_changes:
-            _gh(f"/repos/{repo}/pulls/{pr_number}/reviews",
-                method="POST",
-                body={"commit_id": head_sha, "body": body, "event": "REQUEST_CHANGES"})
-        elif approve:
-            _gh(f"/repos/{repo}/pulls/{pr_number}/reviews",
-                method="POST",
-                body={"commit_id": head_sha, "body": body, "event": "APPROVE"})
+        if comments:
+            try:
+                _gh(review_path, method="POST", body={**review, "comments": comments})
+            except urllib.error.HTTPError as e:
+                if e.code != 422:
+                    raise
+                log.warning("inline review rejected repo=%s pr=%d head=%.8s; posting findings in review body",
+                            repo, pr_number, head_sha)
+                _gh(review_path, method="POST", body={**review, "body": fallback_body})
         else:
-            _gh(f"/repos/{repo}/pulls/{pr_number}/reviews",
-                method="POST",
-                body={"commit_id": head_sha, "body": body, "event": "COMMENT"})
+            _gh(review_path, method="POST", body=review)
     except Exception as e:
         log.error("post review failed pr=%d verdict=%s: %s", pr_number, verdict, e)
         review_errors_total.labels(stage="post").inc()
