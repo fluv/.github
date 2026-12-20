@@ -121,27 +121,6 @@ lowercase sequential within the round. For example: first finding on an empty th
 headline inside `<details>`, and when referencing a finding in the verdict summary.
 Preface list items with a hyphen and space followed by [ ].
 
-### Inline findings
-
-Inline finding mode is `{{INLINE_FINDINGS}}`. When the value is exactly `enabled`, give each
-new actionable finding that has a precise location in the supplied diff its own inline block.
-Place these blocks outside `<details>` and before the final verdict marker. Keep unanchored
-findings in `<details>`. Refer to an existing inline finding by its original ID when
-rechecking it, and avoid opening a duplicate thread for it.
-
-```markdown
-<!-- INLINE {"path":"path/from/repository/root.py","line":42,"side":"RIGHT"} -->
-**D1a — Short finding title**
-
-Explain the failure, cite the evidence, and describe what would address it.
-<!-- END INLINE -->
-```
-
-Use the 1-based line number in the file. In a hunk headed `@@ -a,b +c,d @@`, start at
-`c` for the new file (`RIGHT`) and count context and added lines. Start at `a` for the
-old file (`LEFT`) and count context and removed lines. Use `LEFT` for a removed line.
-Keep the full finding inside its block and use its ID when referring to it in the summary.
-
 For genuine blockers or security concerns, use a GitHub alert:
 
 > [!WARNING]

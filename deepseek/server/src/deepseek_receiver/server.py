@@ -392,6 +392,27 @@ def _call_deepseek(prompt: str, model: str) -> dict:
         return json.load(resp)
 
 
+INLINE_FINDING_INSTRUCTIONS = """## Inline findings
+
+Use the review format below. Give each new actionable finding with a precise location in
+the supplied diff its own inline block outside `<details>` and before the final verdict
+marker. Keep unanchored findings in `<details>`. When rechecking an existing inline finding,
+refer to its original ID without opening a duplicate thread.
+
+```markdown
+<!-- INLINE {"path":"path/from/repository/root.py","line":42,"side":"RIGHT"} -->
+**D1a — Short finding title**
+
+Explain the failure, cite the evidence, and describe what would address it.
+<!-- END INLINE -->
+```
+
+Use the 1-based line number in the file. In a hunk headed `@@ -a,b +c,d @@`, start at
+`c` for the new file (`RIGHT`) and count context and added lines. Start at `a` for the
+old file (`LEFT`) and count context and removed lines. Use `LEFT` for a removed line.
+Keep the full finding inside its block and use its ID when referring to it in the summary.
+"""
+
 _INLINE_FINDING = re.compile(
     r"^[ \t]*<!--[ \t]+INLINE[ \t]+([^\r\n]*?)[ \t]*-->[ \t]*\r?\n"
     r"(.*?)\r?\n[ \t]*<!--[ \t]+END INLINE[ \t]*-->[ \t]*\r?$",
@@ -497,9 +518,9 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
         "PRIOR_REVIEW_THREAD": prior_thread,
         "REPO_CONTENTS": repo_contents,
         "PATCH": patch,
-        "INLINE_FINDINGS": "enabled",
     }
     prompt = re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values.get(match[1], match[0]), template)
+    prompt = f"{INLINE_FINDING_INSTRUCTIONS}\n{prompt}"
 
     log.info("calling deepseek model=%s prompt_len=%d pr=%d", model, len(prompt), pr_number)
     try:
