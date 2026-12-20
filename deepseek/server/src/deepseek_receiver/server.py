@@ -298,12 +298,36 @@ def _get_repo_snapshot(repo: str, head_sha: str, exclude_prefixes: set,
     return "".join(chunks)
 
 def _get_prior_thread(repo: str, pr_number: int) -> str:
-    comments = _gh_paginated(f"/repos/{repo}/issues/{pr_number}/comments")
-    if not comments:
+    repo_path = f"/repos/{repo}"
+    pull_path = f"{repo_path}/pulls/{pr_number}"
+    entries = []
+
+    for review in _gh_paginated(f"{pull_path}/reviews"):
+        submitted_at = review.get("submitted_at")
+        if not submitted_at or review["state"] == "PENDING":
+            continue
+        location = f"review {review['id']} · {review['state']} · commit {review['commit_id']}"
+        entries.append((submitted_at, location, review.get("user"), review.get("body")))
+
+    for comment in _gh_paginated(f"{pull_path}/comments"):
+        location = f"inline comment {comment['id']} · review {comment['pull_request_review_id']}"
+        if parent_id := comment.get("in_reply_to_id"):
+            location += f" · reply to inline comment {parent_id}"
+        location += f" · {comment['path']}"
+        if line := comment.get("line") or comment.get("original_line"):
+            location += f":{line}"
+        entries.append((comment["created_at"], location, comment.get("user"), comment["body"]))
+
+    for comment in _gh_paginated(f"{repo_path}/issues/{pr_number}/comments"):
+        location = f"conversation comment {comment['id']}"
+        entries.append((comment["created_at"], location, comment.get("user"), comment["body"]))
+
+    if not entries:
         return "_(empty — this is the first review round.)_"
     return "\n".join(
-        f"### {c['user']['login']} — {c['created_at']}\n\n{c['body']}\n"
-        for c in comments
+        f"### {(user or {}).get('login', 'unknown author')} — {timestamp} — {location}\n\n"
+        f"{body or '_(no review text)_'}\n"
+        for timestamp, location, user, body in sorted(entries, key=lambda entry: entry[0])
     )
 
 def _get_pr_labels(repo: str, pr_number: int) -> str:
@@ -396,8 +420,10 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
         repo_context = ""
     try:
         prior_thread = _get_prior_thread(repo, pr_number)
-    except Exception:
-        prior_thread = "_(unavailable)_"
+    except Exception as e:
+        log.warning("review history fetch failed repo=%s pr=%d: %s", repo, pr_number, e)
+        review_errors_total.labels(stage="history").inc()
+        return
     try:
         labels = _get_pr_labels(repo, pr_number)
     except Exception:

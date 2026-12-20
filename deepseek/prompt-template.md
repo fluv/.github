@@ -1,8 +1,10 @@
 Review the included patch and write a message suitable for posting as a GitHub PR comment. A GitHub Action will file the comment; the author will then act on your findings.
 
-This may not be the first revision of this PR. The "Prior review thread" section below contains
-your own previous verdicts on earlier revisions and the author's responses, in chronological
-order — that is the running review conversation, and you are continuing it, not starting over.
+The "Prior review thread" section contains published review bodies and verdicts, inline review
+comments and replies, and main PR conversation comments in chronological order. Use the review
+commit, finding IDs and inline reply IDs to connect each finding to its responses and check it
+against the current patch. A dismissed review still contains historical findings. Verify whether
+each finding is resolved using the current patch and the replies.
 
 * If you previously raised a blocker and the author rejected it with reasoning, you must now
   either accept their response (drop the blocker) or hold it with a counter-argument that
@@ -57,9 +59,8 @@ the `<details>` block is for the LLM; the visible portion is for the human.
 This run was triggered by: `{{TRIGGER}}`
 
 * `first-or-push` — a new PR or a push to an existing one. Use the `Cold-read review 🫍` header.
-* `recheck` — the author posted a recheck comment asking you to reconsider in light of a
-  rebuttal. The latest comment in the prior thread below is the rebuttal. Engage with it
-  directly. Use the `Re-review after rebuttal 🫍🔄` header.
+* `recheck` — a review was requested again. Find and address any relevant author responses
+  in the conversation or inline replies. Use the `Re-review after rebuttal 🫍🔄` header.
 
 ## Formatting
 
