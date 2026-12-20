@@ -16,6 +16,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 import urllib.request
 import urllib.error
@@ -305,33 +306,37 @@ def _get_prior_thread(repo: str, pr_number: int) -> str:
     pull_path = f"{repo_path}/pulls/{pr_number}"
     entries = []
 
+    def add_entry(kind, item, timestamp, **metadata):
+        entries.append({
+            "kind": kind,
+            "id": item["id"],
+            "author": (item.get("user") or {}).get("login"),
+            "timestamp": timestamp,
+            **metadata,
+            "body": item.get("body"),
+        })
+
     for review in _gh_paginated(f"{pull_path}/reviews"):
         submitted_at = review.get("submitted_at")
         if not submitted_at or review["state"] == "PENDING":
             continue
-        location = f"review {review['id']} · {review['state']} · commit {review['commit_id']}"
-        entries.append((submitted_at, location, review.get("user"), review.get("body")))
+        add_entry("review", review, submitted_at, state=review["state"], commit=review["commit_id"])
 
     for comment in _gh_paginated(f"{pull_path}/comments"):
-        location = f"inline comment {comment['id']} · review {comment['pull_request_review_id']}"
-        if parent_id := comment.get("in_reply_to_id"):
-            location += f" · reply to inline comment {parent_id}"
-        location += f" · {comment['path']}"
-        if line := comment.get("line") or comment.get("original_line"):
-            location += f":{line}"
-        entries.append((comment["created_at"], location, comment.get("user"), comment["body"]))
+        add_entry(
+            "inline_comment", comment, comment["created_at"],
+            review_id=comment["pull_request_review_id"],
+            in_reply_to_id=comment.get("in_reply_to_id"),
+            path=comment["path"],
+            line=comment.get("line"),
+            original_line=comment.get("original_line"),
+        )
 
     for comment in _gh_paginated(f"{repo_path}/issues/{pr_number}/comments"):
-        location = f"conversation comment {comment['id']}"
-        entries.append((comment["created_at"], location, comment.get("user"), comment["body"]))
+        add_entry("conversation_comment", comment, comment["created_at"])
 
-    if not entries:
-        return "_(empty — this is the first review round.)_"
-    return "\n".join(
-        f"### {(user or {}).get('login', 'unknown author')} — {timestamp} — {location}\n\n"
-        f"{body or '_(no review text)_'}\n"
-        for timestamp, location, user, body in sorted(entries, key=lambda entry: entry[0])
-    )
+    entries.sort(key=lambda entry: entry["timestamp"])
+    return json.dumps({"reviewer_login": BOT_LOGIN, "entries": entries}, ensure_ascii=False)
 
 def _get_pr_labels(repo: str, pr_number: int) -> str:
     pr = _gh(f"/repos/{repo}/pulls/{pr_number}")
@@ -451,13 +456,15 @@ def _review_pr(repo: str, pr_number: int, head_sha: str, base_ref: str,
         review_errors_total.labels(stage="template").inc()
         return
 
-    prompt = (template
-              .replace("{{REPO_CONTEXT}}", repo_context)
-              .replace("{{TRIGGER}}", trigger)
-              .replace("{{PR_LABELS}}", labels)
-              .replace("{{PRIOR_REVIEW_THREAD}}", prior_thread)
-              .replace("{{REPO_CONTENTS}}", repo_contents)
-              .replace("{{PATCH}}", patch))
+    values = {
+        "REPO_CONTEXT": repo_context,
+        "TRIGGER": trigger,
+        "PR_LABELS": labels,
+        "PRIOR_REVIEW_THREAD": prior_thread,
+        "REPO_CONTENTS": repo_contents,
+        "PATCH": patch,
+    }
+    prompt = re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values.get(match[1], match[0]), template)
 
     log.info("calling deepseek model=%s prompt_len=%d pr=%d", model, len(prompt), pr_number)
     try:
