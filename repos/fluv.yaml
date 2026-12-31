@@ -116,12 +116,12 @@ repositories:
   - name: printer-mcp
     spec:
       description: '"For the bit" optimised printer MCP server'
+  - name: telegram-forward-auth
+    spec:
+      description: Traefik ForwardAuth service for private Telegram channel members
   - name: vestibule
     spec:
       description: Simple JSON to MCP layer
   - name: waitrose-mcp
     spec:
       description: MCP server to browse and order on Waitrose.com
-  - name: telegram-forward-auth
-    spec:
-      description: Traefik ForwardAuth service for private Telegram channel members
