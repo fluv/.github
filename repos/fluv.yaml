@@ -122,3 +122,6 @@ repositories:
   - name: waitrose-mcp
     spec:
       description: MCP server to browse and order on Waitrose.com
+  - name: telegram-forward-auth
+    spec:
+      description: Traefik ForwardAuth service for private Telegram channel members
