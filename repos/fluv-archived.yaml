@@ -12,7 +12,8 @@ repositories:
   - name: deepseek-review-action
   - name: router-mcp
     spec:
-      description: Archived MCP router experiment; cluster config removed in fluv/kube#718
+      # Cluster config removed in fluv/kube#718. GitHub freezes the description on archive.
+      description: This repository has been written by autonomous AI agents (Claude Code) with minimal human oversight.
   # Archived private repos — visibility override is load-bearing, do not remove
   - name: configuration
     spec:
